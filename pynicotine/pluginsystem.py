@@ -67,6 +67,38 @@ class BasePlugin:
         # Application is shutting down
         pass
 
+    def create_main_tab(self):
+        # Override this method to add a tab to the main window
+        # Return a dictionary with the following keys:
+        # - 'tab_id': unique identifier (string, e.g. "pluginname_tab")
+        # - 'tab_label': display name (string)
+        # - 'tab_page': GTK widget containing the tab content (required)
+        # - 'tab_icon': icon name for the tab (string, optional)
+        # - 'tab_focus_callback': callback function when tab is activated (optional)
+        #   The callback signature should be: def on_tab_focus(self, *_args): ...
+        # - 'toolbar': GTK widget for toolbar (optional, required if using toolbar content)
+        # - 'toolbar_start_content': GTK widget for toolbar start (optional, requires toolbar)
+        # - 'toolbar_end_content': GTK widget for toolbar end (optional, requires toolbar)
+        # - 'toolbar_default_widget': GTK widget to focus when tab activated (optional)
+        # Example return value:
+        # {
+        #     'tab_id': 'myplugin_tab',
+        #     'tab_label': 'My Plugin',
+        #     'tab_page': Gtk.Box(),
+        #     'tab_icon': 'document-properties-symbolic',
+        #     'tab_focus_callback': self.on_tab_focus,
+        #     'toolbar': Gtk.Box(),
+        #     'toolbar_start_content': Gtk.Box(),
+        #     'toolbar_end_content': Gtk.Box()
+        # }
+        # Return None if no tab should be created
+        return None
+
+    def destroy_main_tab(self):
+        # Called when the plugin is being disabled
+        # Override this method to clean up any resources used by the tab
+        pass
+
     def public_room_message_notification(self, room, user, line):
         # Override method in plugin
         pass
@@ -356,7 +388,7 @@ class ResponseThrottle:
 
 class PluginHandler:
     __slots__ = ("plugin_folders", "enabled_plugins", "command_source", "commands",
-                 "user_plugin_folder", "_load_now_playing_sender")
+                 "user_plugin_folder", "_load_now_playing_sender", "main_window")
 
     def __init__(self, isolated_mode=False):
 
@@ -368,6 +400,7 @@ class PluginHandler:
             "private_chat": {},
             "cli": {}
         }
+        self.main_window = None
         self._load_now_playing_sender = (
             not isolated_mode
             and sys.platform not in {"win32", "darwin"}
@@ -388,6 +421,10 @@ class PluginHandler:
             ("quit", self._quit)
         ):
             events.connect(event_name, callback)
+
+    def set_main_window(self, main_window):
+        """Set the reference to the main window for plugin tab registration."""
+        self.main_window = main_window
 
     def _start(self):
 
@@ -557,6 +594,17 @@ class PluginHandler:
             self.enabled_plugins[plugin_name] = plugin
             plugin.loaded_notification()
 
+            # Attempt to register plugin tab if the plugin provides one and main window is available
+            if self.main_window and hasattr(plugin, 'create_main_tab'):
+                try:
+                    tab_info = plugin.create_main_tab()
+                    if tab_info:
+                        self.main_window.register_plugin_tab(plugin_name, tab_info)
+                except Exception:
+                    from traceback import format_exc
+                    log.add(_("Failed to create tab for plugin %(name)s\n%(exc_trace)s"),
+                            {"name": plugin.human_name, "exc_trace": format_exc()})
+
             log.add(_("Loaded plugin %s"), plugin.human_name)
 
         except Exception:
@@ -626,6 +674,17 @@ class PluginHandler:
 
             self.update_completions(plugin)
             plugin.unloaded_notification()
+
+            # Unregister plugin tab if it was registered and main window is available
+            if self.main_window and plugin_name in self.main_window.plugin_tabs:
+                try:
+                    self.main_window.unregister_plugin_tab(plugin_name)
+                    plugin.destroy_main_tab()
+                except Exception:
+                    from traceback import format_exc
+                    log.add(_("Failed to destroy tab for plugin %(name)s\n%(exc_trace)s"),
+                            {"name": plugin.human_name, "exc_trace": format_exc()})
+
             log.add(_("Unloaded plugin %s"), plugin.human_name)
 
         except Exception:

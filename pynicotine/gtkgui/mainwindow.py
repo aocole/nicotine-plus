@@ -273,6 +273,9 @@ class MainWindow(Window):
             "userlist": self.buddies
         }
 
+        # Plugin tabs dictionary
+        self.plugin_tabs = {}
+
         # Actions and menu
         self.set_up_actions()
         self.set_up_menu()
@@ -565,11 +568,17 @@ class MainWindow(Window):
                 # Avoid "Untitled window" in certain desktop environments
                 self.header_bar.set_title(self.widget.get_title())
 
-        title_widget = self.tabs[page_id].toolbar_start_content
-        title_widget.get_parent().remove(title_widget)
+        tab = self._get_tab_by_id(page_id)
+        if tab is None:
+            return
 
-        end_widget = self.tabs[page_id].toolbar_end_content
-        end_widget.get_parent().remove(end_widget)
+        title_widget = tab.toolbar_start_content
+        if title_widget.get_parent() is not None:
+            title_widget.get_parent().remove(title_widget)
+
+        end_widget = tab.toolbar_end_content
+        if end_widget.get_parent() is not None:
+            end_widget.get_parent().remove(end_widget)
 
         for widget in end_widget:
             # Themes decide if header bar buttons should be flat
@@ -593,22 +602,31 @@ class MainWindow(Window):
         if not self.current_page_id:
             return
 
+        tab = self._get_tab_by_id(self.current_page_id)
+        if tab is None:
+            return
+
         if self.header_bar.get_focus_child():
             # Unfocus the header bar
             self.notebook.grab_focus()
 
-        title_widget = self.tabs[self.current_page_id].toolbar_start_content
-        end_widget = self.tabs[self.current_page_id].toolbar_end_content
-        self.header_title.remove(title_widget)
-        self.header_end_container.remove(end_widget)
+        title_widget = tab.toolbar_start_content
+        end_widget = tab.toolbar_end_content
 
-        toolbar = self.tabs[self.current_page_id].toolbar
-        toolbar_content = next(iter(toolbar))
+        if title_widget.get_parent() is not None:
+            self.header_title.remove(title_widget)
+        if end_widget.get_parent() is not None:
+            self.header_end_container.remove(end_widget)
+
+        toolbar = tab.toolbar
 
         if GTK_API_VERSION >= 4:
-            toolbar_content.append(title_widget)
-            toolbar_content.append(end_widget)
+            # In GTK 4, append directly to toolbar
+            toolbar.append(title_widget)
+            toolbar.append(end_widget)
         else:
+            # In GTK 3, get the first child container
+            toolbar_content = next(iter(toolbar))
             toolbar_content.add(title_widget)
             toolbar_content.add(end_widget)
 
@@ -628,7 +646,11 @@ class MainWindow(Window):
                 self.widget.set_titlebar(None)
                 self.widget.map()
 
-        for widget in self.tabs[page_id].toolbar_end_content:
+        tab = self._get_tab_by_id(page_id)
+        if tab is None:
+            return
+
+        for widget in tab.toolbar_end_content:
             # Make secondary buttons at the end of the toolbar flat. Keep buttons
             # next to text entries raised for more prominence.
             if isinstance(widget, Gtk.Button):
@@ -637,7 +659,7 @@ class MainWindow(Window):
             elif isinstance(widget, Gtk.Separator):
                 widget.set_visible(True)
 
-        toolbar = self.tabs[page_id].toolbar
+        toolbar = tab.toolbar
         toolbar.set_visible(True)
 
     def hide_current_toolbar(self):
@@ -646,8 +668,27 @@ class MainWindow(Window):
         if not self.current_page_id:
             return
 
-        toolbar = self.tabs[self.current_page_id].toolbar
+        tab = self._get_tab_by_id(self.current_page_id)
+        if tab is None:
+            return
+
+        toolbar = tab.toolbar
         toolbar.set_visible(False)
+
+    def _get_tab_by_id(self, page_id):
+        """Get tab object by page ID (from either built-in or plugin tabs).
+
+        Returns the tab object or None if not found.
+        """
+        if page_id in self.tabs:
+            return self.tabs[page_id]
+
+        # Look for plugin tab
+        for plugin_info in self.plugin_tabs.values():
+            if plugin_info['tab_id'] == page_id:
+                return plugin_info['tab_page']
+
+        return None
 
     def set_active_header_bar(self, page_id):
         """Switch out the active headerbar for another one.
@@ -710,7 +751,9 @@ class MainWindow(Window):
     def on_focus_top_bar(self, *_args):
         """Ctrl+L - focus top bar."""
 
-        tab = self.tabs[self.current_page_id]
+        tab = self._get_tab_by_id(self.current_page_id)
+        if tab is None:
+            return
 
         if tab.toolbar_default_widget is not None:
             tab.toolbar_default_widget.grab_focus()
@@ -718,23 +761,29 @@ class MainWindow(Window):
     def on_change_focus_view(self, *_args):
         """F6 - move focus between header bar/toolbar and main content."""
 
-        tab = self.tabs[self.current_page_id]
+        tab = self._get_tab_by_id(self.current_page_id)
+        if tab is None:
+            return
+
+        # Determine if this is a built-in tab with special handling
+        tab_obj = self.tabs.get(self.current_page_id) if self.current_page_id in self.tabs else None
+
         title_widget = tab.toolbar_start_content
 
         # Find the correct widget to focus in the main view
         if title_widget.get_focus_child():
-            if isinstance(tab, IconNotebook):
-                # Attempt to focus a widget in a secondary notebook
-                notebook = tab
+            if tab_obj is not None and isinstance(tab_obj, IconNotebook):
+                # Attempt to focus a widget in a secondary notebook (built-in tabs only)
+                notebook = tab_obj
                 secondary_page = notebook.get_current_page()
 
                 if secondary_page is not None:
                     # Found a focusable widget
                     secondary_page.focus_callback()
                     return
-            else:
-                # No notebook present, attempt to focus the main content widget
-                page_container = next(iter(tab.page))
+            elif tab_obj is not None:
+                # No notebook present, attempt to focus the main content widget (built-in tabs only)
+                page_container = next(iter(tab_obj.page))
                 content_widget = list(page_container)[-1]
 
                 if content_widget.child_focus(Gtk.DirectionType.TAB_FORWARD):
@@ -767,6 +816,126 @@ class MainWindow(Window):
             tab_label.set_start_icon_name(tab_icon_name)
             self.notebook.set_tab_reorderable(tab.page, True)
             self.set_tab_expand(tab.page)
+
+    def register_plugin_tab(self, plugin_name, tab_info):
+        """
+        Register a tab from a plugin.
+
+        Args:
+            plugin_name: Name of the plugin (string)
+            tab_info: Dictionary containing:
+                - 'tab_id': unique identifier (string)
+                - 'tab_label': display name (string)
+                - 'tab_page': GTK widget containing tab content
+                - 'tab_icon': icon name (string, optional)
+
+        Returns:
+            True if successful, False otherwise
+        """
+
+        if plugin_name in self.plugin_tabs:
+            log.add(f"Plugin tab for '{plugin_name}' is already registered")
+            return False
+
+        # Validate required fields
+        if not isinstance(tab_info, dict):
+            log.add(f"Invalid tab info for plugin '{plugin_name}': not a dictionary")
+            return False
+
+        required_fields = {'tab_id', 'tab_label', 'tab_page'}
+        if not required_fields.issubset(tab_info.keys()):
+            log.add(f"Invalid tab info for plugin '{plugin_name}': missing required fields")
+            return False
+
+        try:
+            tab_id = tab_info['tab_id']
+            tab_label = tab_info['tab_label']
+            tab_page = tab_info['tab_page']
+            tab_icon = tab_info.get('tab_icon')
+            focus_callback = tab_info.get('tab_focus_callback')
+
+            # Add an id attribute to the page if not present
+            if not hasattr(tab_page, 'id'):
+                tab_page.id = tab_id
+
+            # Get optional toolbar properties, or create defaults
+            toolbar = tab_info.get('toolbar')
+            toolbar_start_content = tab_info.get('toolbar_start_content')
+            toolbar_end_content = tab_info.get('toolbar_end_content')
+            toolbar_default_widget = tab_info.get('toolbar_default_widget')
+
+            # Create default empty containers if not provided
+            if toolbar is None:
+                toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+                toolbar.set_visible(False)  # Hidden by default
+
+            if toolbar_start_content is None:
+                toolbar_start_content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+
+            if toolbar_end_content is None:
+                toolbar_end_content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+
+            # Always attach toolbar properties to the page
+            tab_page.toolbar = toolbar
+            tab_page.toolbar_start_content = toolbar_start_content
+            tab_page.toolbar_end_content = toolbar_end_content
+            tab_page.toolbar_default_widget = toolbar_default_widget
+
+            # Append the tab to the notebook
+            self.notebook.append_page(tab_page, tab_label, focus_callback=focus_callback)
+            tab_notebook_label = self.notebook.get_tab_label(tab_page)
+
+            # Set icon if provided
+            if tab_icon:
+                tab_notebook_label.set_start_icon_name(tab_icon)
+
+            # Make tab reorderable
+            self.notebook.set_tab_reorderable(tab_page, True)
+            self.set_tab_expand(tab_page)
+
+            # Store reference
+            self.plugin_tabs[plugin_name] = {
+                'tab_id': tab_id,
+                'tab_page': tab_page
+            }
+
+            log.add(f"Registered tab for plugin '{plugin_name}'")
+            return True
+
+        except Exception as exc:
+            log.add(f"Failed to register tab for plugin '{plugin_name}': {exc}")
+            return False
+
+    def unregister_plugin_tab(self, plugin_name):
+        """
+        Unregister a tab from a plugin.
+
+        Args:
+            plugin_name: Name of the plugin (string)
+
+        Returns:
+            True if successful, False otherwise
+        """
+
+        if plugin_name not in self.plugin_tabs:
+            return False
+
+        try:
+            tab_info = self.plugin_tabs[plugin_name]
+            tab_page = tab_info['tab_page']
+
+            # Remove the page from notebook
+            self.notebook.remove_page(tab_page)
+
+            # Remove from our tracking dictionary
+            del self.plugin_tabs[plugin_name]
+
+            log.add(f"Unregistered tab for plugin '{plugin_name}'")
+            return True
+
+        except Exception as exc:
+            log.add(f"Failed to unregister tab for plugin '{plugin_name}': {exc}")
+            return False
 
     def connect_tab_signals(self):
 

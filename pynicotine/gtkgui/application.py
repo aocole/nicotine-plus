@@ -984,6 +984,9 @@ class Application:
         self.chat_history = ChatHistory(self)
         self.room_list = RoomList(self)
 
+        # Set main window reference in plugin handler for tab registration
+        core.pluginhandler.set_main_window(self.window)
+
         core.start()
 
         gtk_version = f"{Gtk.get_major_version()}.{Gtk.get_minor_version()}.{Gtk.get_micro_version()}"

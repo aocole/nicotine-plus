@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2025 Nicotine+ Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+Version = "2025-01-01r00"
+Authors = ["Nicotine+"]
+Name = "Tab Example"
+Description = "Example plugin demonstrating how to add a custom tab to the main window."
